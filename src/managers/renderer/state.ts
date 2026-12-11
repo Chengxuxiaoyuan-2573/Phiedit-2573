@@ -65,6 +65,14 @@ export default class StateManager extends Manager {
         /** 正在放置的note类型 */
         currentNoteType: NoteType.Tap,
 
+        /**
+         * 触屏「添加模式」。
+         *
+         * 手机上没有右键，长按又不够可靠。开启后，在画布上单指轻点就等同于
+         * 桌面端的右键（在点击位置添加音符 / 事件），方便触屏书写谱面。
+         */
+        touchAddMode: false,
+
         /** 是否为自动播放 */
         autoplay: true,
 

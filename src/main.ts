@@ -10,6 +10,10 @@ import "element-plus/dist/index.css";
 import * as ElementPlusIconsVue from "@element-plus/icons-vue";
 import Root from "./Root.vue";
 import router from "./router";
+import { installWebAdapterIfNeeded } from "./webAdapter";
+
+// 非 Electron 环境（纯浏览器）下，安装基于本地服务的 electronAPI 适配层
+installWebAdapterIfNeeded();
 
 const app = createApp(Root);
 for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
