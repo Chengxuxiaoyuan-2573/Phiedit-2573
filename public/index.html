@@ -9,8 +9,12 @@
 	>
 	<meta
 		name="viewport"
-		content="width=device-width,initial-scale=1.0"
+		content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover"
 	>
+	<meta name="theme-color" content="#1e1e1e">
+	<meta name="mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 	<link
 		rel="icon"
 		href="favicon.ico"
@@ -83,6 +87,41 @@
 			color: #777;
 			margin-top: 10px;
 			font-size: 0.8em;
+		}
+
+		/*
+		 * 竖屏兜底：部分手机浏览器不支持 Screen Orientation 锁定，
+		 * 这里在竖屏时把整个应用旋转 90°，强制以横向布局呈现。
+		 *
+		 * 只在「触屏 + 竖屏」时生效，桌面端和横屏状态完全不受影响。
+		 *
+		 * 关键点：
+		 *  - 旋转后宽高必须对调（width: 100vh, height: 100vw）
+		 *  - transform 后写的先执行：rotate(90deg) 先把坐标系转 90°，
+		 *    此时元素的「向上」方向指向屏幕右侧，所以要用 translateY(-100%)
+		 *    把它沿旋转后的 Y 轴移回可视区。
+		 *    （若写成 translateY(-100vh)，旋转后 100vh 会指向横向，导致内容被推出屏幕 → 白屏）
+		 */
+		@media (orientation: portrait) and (pointer: coarse) {
+			html,
+			body {
+				overflow: hidden;
+			}
+
+			body {
+				position: fixed;
+				top: 0;
+				left: 0;
+				width: 100vh;
+				height: 100vw;
+				transform-origin: top left;
+				transform: rotate(90deg) translateY(-100%);
+			}
+
+			#app {
+				width: 100%;
+				height: 100%;
+			}
 		}
 	</style>
 	<title>Phiedit 2573</title>

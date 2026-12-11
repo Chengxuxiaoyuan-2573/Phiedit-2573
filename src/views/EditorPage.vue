@@ -52,6 +52,7 @@
                         class="note-type-option note-type-tap"
                         :value="NoteType.Tap"
                         title="快捷键：Q"
+                        @dblclick="onNoteTypeDoubleClick('Tap')"
                     >
                         <div class="note-type-button-wrapper">
                             <svg
@@ -76,6 +77,7 @@
                         class="note-type-option note-type-drag"
                         :value="NoteType.Drag"
                         title="快捷键：W"
+                        @dblclick="onNoteTypeDoubleClick('Drag')"
                     >
                         <div class="note-type-button-wrapper">
                             <svg
@@ -100,6 +102,7 @@
                         class="note-type-option note-type-flick"
                         :value="NoteType.Flick"
                         title="快捷键：E"
+                        @dblclick="onNoteTypeDoubleClick('Flick')"
                     >
                         <div class="note-type-button-wrapper">
                             <svg
@@ -124,6 +127,7 @@
                         class="note-type-option note-type-hold"
                         :value="NoteType.Hold"
                         title="快捷键：R"
+                        @dblclick="onNoteTypeDoubleClick('Hold')"
                     >
                         <div class="note-type-button-wrapper">
                             <svg
@@ -145,6 +149,16 @@
                         </div>
                     </ElRadioButton>
                 </ElRadioGroup>
+                <ElButton
+                    v-if="resourcePackageRef"
+                    size="small"
+                    class="touch-add-mode-button"
+                    :type="stateManager.state.touchAddMode ? 'success' : 'default'"
+                    title="双击上方音符类型按钮可进入添加模式：之后轻点画布即可添加该类型音符"
+                    @click="stateManager.state.touchAddMode = !stateManager.state.touchAddMode"
+                >
+                    {{ stateManager.state.touchAddMode ? '✏️ 添加中' : '✏️ 添加模式' }}
+                </ElButton>
                 <p class="info">
                     <span
                         :style="{
@@ -903,7 +917,7 @@
 </template>
 
 <script setup lang="ts">
-import { ElAside, ElScrollbar, ElContainer, ElHeader, ElIcon, ElMain, ElSlider, ElFooter, ElRadioButton, ElRadioGroup, ElProgress, ElMessage } from "element-plus";
+import { ElAside, ElButton, ElScrollbar, ElContainer, ElHeader, ElIcon, ElMain, ElSlider, ElFooter, ElRadioButton, ElRadioGroup, ElProgress, ElMessage } from "element-plus";
 import { computed, h, inject, onBeforeUnmount, onMounted, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { clamp, isNumber, mean } from "lodash";
@@ -1305,6 +1319,36 @@ const FPS_THRESHOLDS = {
 const MOUSE_LEFT = 0;
 const MOUSE_RIGHT = 2;
 
+/**
+ * 双击音符类型按钮：进入「添加模式」并切换到该音符类型。
+ *
+ * 触屏上没有右键，长按不够可靠，所以提供这个更直接的入口：
+ * 双击某个类型按钮后，在画布上轻点就会在该位置添加这种音符；
+ * 再双击一次同一个按钮（或双击其他按钮）即可切换 / 退出。
+ */
+function onNoteTypeDoubleClick(noteTypeName: "Tap" | "Drag" | "Flick" | "Hold") {
+    const noteTypeMap = {
+        Tap: NoteType.Tap,
+        Drag: NoteType.Drag,
+        Flick: NoteType.Flick,
+        Hold: NoteType.Hold
+    };
+
+    const isSameType = stateManager.state.currentNoteType === noteTypeMap[noteTypeName];
+
+    // 已经处于添加模式，且双击的还是当前类型 → 退出添加模式
+    if (stateManager.state.touchAddMode && isSameType) {
+        stateManager.state.touchAddMode = false;
+        ElMessage.success(`已退出「${noteTypeName}」添加模式`);
+        return;
+    }
+
+    // 否则：切到该类型并进入添加模式
+    stateManager.state.currentNoteType = noteTypeMap[noteTypeName];
+    stateManager.state.touchAddMode = true;
+    ElMessage.success(`已切换到「${noteTypeName}」添加模式，轻点画布即可添加`);
+}
+
 /** 每条 tip 显示 10 秒 */
 const TIP_SHOW_TIME = 10000;
 
@@ -1635,6 +1679,204 @@ function canvasMouseUp(e: MouseEvent) {
     globalEventEmitter.emit("MOUSE_UP", x, y, options);
 }
 
+/* --------------------------------------------------------------------------
+ * 触屏支持（手机浏览器 / WebView）
+ *
+ * 原版只监听 mousedown / mousemove / mouseup，手机上没有鼠标事件，
+ * 导致画布上的所有操作（加音符、选中、拖拽）全部失效。
+ * 这里把触摸事件翻译成等价的鼠标事件：
+ *   - 单指轻触      → 左键（MOUSE_LEFT_CLICK）
+ *   - 单指长按 500ms → 右键（MOUSE_RIGHT_CLICK），用于"右键添加音符"
+ *   - 单指拖动      → MOUSE_MOVE / MOUSE_UP
+ * -------------------------------------------------------------------------- */
+
+/** 长按判定时长（毫秒） */
+const TOUCH_LONG_PRESS_DURATION = 500;
+
+/** 触摸后移动超过该距离（像素）就不再算长按 */
+const TOUCH_MOVE_TOLERANCE = 10;
+
+/** 单个触摸点的状态 */
+interface TouchState {
+    identifier: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    longPressTimer: ReturnType<typeof setTimeout> | null;
+    isLongPress: boolean;
+    moved: boolean;
+}
+
+const activeTouches = new Map<number, TouchState>();
+
+/** 把 Touch 的页面坐标转成 canvas 的 offset 坐标，构造一个模拟的 MouseEvent 数据 */
+function createPseudoMouseEvent(touch: Touch, button: number): MouseEvent {
+    const rect = canvasRef.value!.getBoundingClientRect();
+    const offsetX = touch.clientX - rect.left;
+    const offsetY = touch.clientY - rect.top;
+    return {
+        offsetX,
+        offsetY,
+        button,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        metaKey: false,
+
+        // 兼容可能读取 clientX/clientY 的代码路径
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+        preventDefault: () => { },
+        stopPropagation: () => { }
+    } as unknown as MouseEvent;
+}
+
+function cancelTouchLongPress(state: TouchState) {
+    if (state.longPressTimer !== null) {
+        clearTimeout(state.longPressTimer);
+        state.longPressTimer = null;
+    }
+}
+
+function canvasTouchStart(e: TouchEvent) {
+    const canvas = store.useCanvas();
+    if (!canvas) return;
+
+    // 让浏览器不要滚动/缩放画布区域
+    e.preventDefault();
+
+    for (const touch of Array.from(e.changedTouches)) {
+        const rect = canvas.getBoundingClientRect();
+
+        // 提前保存坐标，避免长按回调里引用循环变量
+        const touchClientX = touch.clientX;
+        const touchClientY = touch.clientY;
+        const state: TouchState = {
+            identifier: touch.identifier,
+            startX: touchClientX - rect.left,
+            startY: touchClientY - rect.top,
+            lastX: touchClientX - rect.left,
+            lastY: touchClientY - rect.top,
+            longPressTimer: null,
+            isLongPress: false,
+            moved: false
+        };
+
+        // 长按计时：到时后触发右键
+        state.longPressTimer = setTimeout(() => {
+            state.longPressTimer = null;
+            if (state.moved) return;
+            state.isLongPress = true;
+
+            // 重新按当前画布位置构造坐标（画布可能在此期间被缩放/旋转）
+            const liveRect = canvas.getBoundingClientRect();
+            const pseudo = {
+                offsetX: touchClientX - liveRect.left,
+                offsetY: touchClientY - liveRect.top,
+                button: MOUSE_RIGHT,
+                ctrlKey: false,
+                shiftKey: false,
+                altKey: false,
+                metaKey: false,
+                clientX: touchClientX,
+                clientY: touchClientY,
+                preventDefault: () => { },
+                stopPropagation: () => { }
+            } as unknown as MouseEvent;
+            const { x, y } = coordinateManager.calculatePositionOfObjectFitContainCanvas(pseudo, liveRect);
+            if (x < 0 || x > canvas.width || y < 0 || y > canvas.height) return;
+            if (showPreviewMask.value) {
+                handlePreviewMaskClick(x, y);
+                return;
+            }
+            globalEventEmitter.emit("MOUSE_RIGHT_CLICK", x, y, KeyboardUtils.createKeyOptions(pseudo));
+        }, TOUCH_LONG_PRESS_DURATION);
+
+        activeTouches.set(touch.identifier, state);
+    }
+}
+
+function canvasTouchMove(e: TouchEvent) {
+    e.preventDefault();
+
+    for (const touch of Array.from(e.changedTouches)) {
+        const state = activeTouches.get(touch.identifier);
+        if (!state) continue;
+
+        const rect = canvasRef.value!.getBoundingClientRect();
+        const currentX = touch.clientX - rect.left;
+        const currentY = touch.clientY - rect.top;
+
+        // 移动超过容差就取消长按
+        if (!state.moved) {
+            const dx = currentX - state.startX;
+            const dy = currentY - state.startY;
+            if (Math.hypot(dx, dy) > TOUCH_MOVE_TOLERANCE) {
+                state.moved = true;
+                cancelTouchLongPress(state);
+            }
+        }
+
+        state.lastX = currentX;
+        state.lastY = currentY;
+
+        // 只有已经进入拖拽状态（或本来就按在画布上）才发出移动事件
+        if (state.moved || !state.isLongPress) {
+            const pseudo = createPseudoMouseEvent(touch, MOUSE_LEFT);
+            const { x, y } = coordinateManager.calculatePositionOfObjectFitContainCanvas(pseudo, cachedRect);
+            globalEventEmitter.emit("MOUSE_MOVE", x, y, KeyboardUtils.createKeyOptions(pseudo));
+        }
+    }
+}
+
+function canvasTouchEnd(e: TouchEvent) {
+    e.preventDefault();
+
+    for (const touch of Array.from(e.changedTouches)) {
+        const state = activeTouches.get(touch.identifier);
+        if (!state) continue;
+        activeTouches.delete(touch.identifier);
+        cancelTouchLongPress(state);
+
+        const pseudo = createPseudoMouseEvent(touch, MOUSE_LEFT);
+        const { x, y } = coordinateManager.calculatePositionOfObjectFitContainCanvas(pseudo, cachedRect);
+
+        if (state.isLongPress) {
+            // 长按已经触发了右键，抬起时只补一个 MOUSE_UP 收尾
+            globalEventEmitter.emit("MOUSE_UP", x, y, KeyboardUtils.createKeyOptions(pseudo));
+            continue;
+        }
+
+        // 轻触且没有拖动
+        if (!state.moved) {
+            if (stateManager.state.touchAddMode) {
+                // 「添加模式」下，轻点等同于桌面端右键：在点击位置添加音符 / 事件
+                globalEventEmitter.emit("MOUSE_RIGHT_CLICK", x, y, KeyboardUtils.createKeyOptions(pseudo));
+            }
+            else {
+                // 普通模式下轻点：选中 / 移动已有元素
+                globalEventEmitter.emit("MOUSE_LEFT_CLICK", x, y, KeyboardUtils.createKeyOptions(pseudo));
+            }
+        }
+
+        // 无论如何都补一个抬起来结束拖拽
+        globalEventEmitter.emit("MOUSE_UP", x, y, KeyboardUtils.createKeyOptions(pseudo));
+    }
+}
+
+function canvasTouchCancel(e: TouchEvent) {
+    for (const touch of Array.from(e.changedTouches)) {
+        const state = activeTouches.get(touch.identifier);
+        if (!state) continue;
+        activeTouches.delete(touch.identifier);
+        cancelTouchLongPress(state);
+        const pseudo = createPseudoMouseEvent(touch, MOUSE_LEFT);
+        const { x, y } = coordinateManager.calculatePositionOfObjectFitContainCanvas(pseudo, cachedRect);
+        globalEventEmitter.emit("MOUSE_UP", x, y, KeyboardUtils.createKeyOptions(pseudo));
+    }
+}
+
 function canvasMouseEnter() {
     mouseIsInCanvas.value = true;
     globalEventEmitter.emit("MOUSE_ENTER");
@@ -1778,6 +2020,12 @@ onMounted(() => {
     canvas.addEventListener("mouseup", canvasMouseUp);
     canvas.addEventListener("mouseenter", canvasMouseEnter);
     canvas.addEventListener("mouseleave", canvasMouseLeave);
+
+    // 触屏支持：手机浏览器没有鼠标事件，需要单独监听触摸事件
+    canvas.addEventListener("touchstart", canvasTouchStart, { passive: false });
+    canvas.addEventListener("touchmove", canvasTouchMove, { passive: false });
+    canvas.addEventListener("touchend", canvasTouchEnd, { passive: false });
+    canvas.addEventListener("touchcancel", canvasTouchCancel, { passive: false });
     const resizeObserver = new ResizeObserver(canvasOnResize);
     resizeObserver.observe(canvas);
     window.addEventListener("wheel", windowOnWheel);
@@ -1833,6 +2081,10 @@ onMounted(() => {
         canvas.removeEventListener("mouseup", canvasMouseUp);
         canvas.removeEventListener("mouseenter", canvasMouseEnter);
         canvas.removeEventListener("mouseleave", canvasMouseLeave);
+        canvas.removeEventListener("touchstart", canvasTouchStart);
+        canvas.removeEventListener("touchmove", canvasTouchMove);
+        canvas.removeEventListener("touchend", canvasTouchEnd);
+        canvas.removeEventListener("touchcancel", canvasTouchCancel);
         resizeObserver.unobserve(canvas);
         resizeObserver.disconnect();
         window.removeEventListener("wheel", windowOnWheel);
@@ -1961,6 +2213,27 @@ onMounted(() => {
 
 .note-type-select {
     grid-area: note-type-select;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+}
+
+/* 触屏「添加模式」开关：手机上替代右键 */
+.touch-add-mode-button {
+    flex: none;
+    white-space: nowrap;
+}
+
+/*
+ * 手机上双击音符类型按钮时，浏览器可能把它识别成双击缩放（zoom）。
+ * touch-action: manipulation 会关闭双击缩放，但保留单击 / 滑动，不影响滚动。
+ */
+.note-type-select,
+.note-type-option,
+.touch-add-mode-button {
+    touch-action: manipulation;
 }
 
 .note-type-button-wrapper {
