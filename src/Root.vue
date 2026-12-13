@@ -93,7 +93,7 @@
 <script setup lang="ts">
 import { ElDialog, ElLoading, ElMessage, ElProgress } from "element-plus";
 import { RouterView } from "vue-router";
-import { computed, provide, ref } from "vue";
+import { computed, onMounted, provide, ref } from "vue";
 import { UpdateInfo, ProgressInfo } from "electron-updater";
 import MyButton from "./myElements/MyButton.vue";
 import DOMPurify from "dompurify";
@@ -198,6 +198,98 @@ window.electronAPI.onUpdateError((err) => {
 
 router.afterEach(() => {
     ElMessage.closeAll();
+});
+
+/* --------------------------------------------------------------------------
+ * 全局强制横屏 + 全屏（触屏设备专用）
+ *
+ * 放在 Root 而不是编辑器里，这样首页、编辑器等所有界面都会生效。
+ * -------------------------------------------------------------------------- */
+
+/** 是否触屏设备 */
+const isTouchDevice = "ontouchstart" in window || navigator.maxTouchPoints > 0;
+
+/** 尝试锁定横屏 */
+async function lockLandscapeOrientation() {
+    try {
+        const orientation = screen.orientation as ScreenOrientation & {
+            lock?: (o: string) => Promise<void>;
+        };
+
+        if (orientation && typeof orientation.lock === "function") {
+            await orientation.lock("landscape");
+        }
+    }
+    catch {
+        // 浏览器不支持或被拒绝（多数浏览器要求先进入全屏才允许锁定方向）
+    }
+}
+
+/** 尝试进入全屏（对整个文档全屏，而不是某个局部元素） */
+async function enterAppFullscreen() {
+    if (document.fullscreenElement) return true;
+
+    const targets: (HTMLElement | null)[] = [
+        document.documentElement,
+        document.body,
+        document.getElementById("app")
+    ];
+
+    for (const target of targets) {
+        if (!target) continue;
+        try {
+            await target.requestFullscreen();
+            return true;
+        }
+        catch {
+            // 继续尝试下一个目标
+        }
+    }
+    return false;
+}
+
+/** 横屏 + 全屏一起做 */
+async function applyLandscapeFullscreen() {
+    if (!isTouchDevice) return;
+
+    await enterAppFullscreen();
+
+    // 全屏成功后再锁方向：部分浏览器只在全屏状态下允许锁定
+    await lockLandscapeOrientation();
+}
+
+onMounted(() => {
+    if (!isTouchDevice) return;
+
+    // 进入应用时先试一次
+    void applyLandscapeFullscreen();
+
+    // 兜底：浏览器要求全屏必须由用户手势触发，
+    // 首次触摸屏幕时（算作用户手势）再尝试一次
+    const onFirstUserGesture = () => {
+        document.removeEventListener("touchstart", onFirstUserGesture, true);
+        document.removeEventListener("click", onFirstUserGesture, true);
+        void applyLandscapeFullscreen();
+    };
+
+    document.addEventListener("touchstart", onFirstUserGesture, true);
+    document.addEventListener("click", onFirstUserGesture, true);
+
+    // 已在全屏状态下，如果用户退出全屏，下一次触摸再尝试恢复
+    const onFullscreenChange = () => {
+        if (!document.fullscreenElement) {
+            document.addEventListener("touchstart", onFirstUserGesture, true);
+            document.addEventListener("click", onFirstUserGesture, true);
+        }
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+
+    // 屏幕旋转 / 尺寸变化时也尝试保持横屏
+    const onOrientationChange = () => {
+        void lockLandscapeOrientation();
+    };
+    window.addEventListener("orientationchange", onOrientationChange);
+    window.addEventListener("resize", onOrientationChange);
 });
 </script>
 <style scoped>

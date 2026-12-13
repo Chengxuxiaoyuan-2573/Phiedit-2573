@@ -105,6 +105,60 @@ export default class MediaUtils {
         URL.revokeObjectURL(url);
     }
     static arrayBufferToBlob(arrayBuffer: ArrayBuffer) {
-        return new Blob([arrayBuffer]);
+        return new Blob([arrayBuffer], { type: MediaUtils.sniffMimeType(arrayBuffer) });
     }
+
+    /**
+     * 通过文件头（magic number）嗅探 MIME 类型。
+     *
+     * 为什么要这么做：`new Blob([buffer])` 不带 type 时，Electron 内的 Chromium
+     * 会靠文件头自行识别，但手机浏览器 / WebView 更严格，缺少 MIME 会导致
+     * <img>、<audio> 加载失败（表现为图片空白、音乐无声）。
+     */
+    /* eslint-disable no-magic-numbers, lines-around-comment, padding-line-between-statements */
+    static sniffMimeType(data: ArrayBuffer): string {
+        const bytes = new Uint8Array(data.slice(0, 16));
+        const startsWith = (...signature: number[]) =>
+            bytes.length >= signature.length && signature.every((b, i) => bytes[i] === b);
+        const startsWithAscii = (ascii: string) =>
+            startsWith(...Array.from(ascii, char => char.charCodeAt(0)));
+
+        // 图片
+        if (startsWith(0x89, 0x50, 0x4e, 0x47)) return "image/png";
+        if (startsWith(0xff, 0xd8, 0xff)) return "image/jpeg";
+        if (startsWithAscii("GIF87a") || startsWithAscii("GIF89a")) return "image/gif";
+        if (startsWithAscii("RIFF") && bytes.length >= 12 &&
+            bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+            return "image/webp";
+        }
+        if (startsWith(0x42, 0x4d)) return "image/bmp";
+        if (startsWith(0x00, 0x00, 0x01, 0x00)) return "image/x-icon";
+        // AVIF / HEIF：ftyp 盒
+        if (bytes.length >= 12 &&
+            bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+            const brand = String.fromCharCode(...bytes.slice(8, 12));
+            if (brand === "avif" || brand === "avis") return "image/avif";
+            if (brand === "heic" || brand === "heix" || brand === "mif1") return "image/heic";
+        }
+
+        // 音频
+        if (startsWithAscii("ID3")) return "audio/mpeg";
+        if (startsWith(0xff, 0xfb) || startsWith(0xff, 0xf3) || startsWith(0xff, 0xf2)) return "audio/mpeg";
+        if (startsWithAscii("OggS")) return "audio/ogg";
+        if (startsWithAscii("fLaC")) return "audio/flac";
+        if (startsWithAscii("RIFF") && bytes.length >= 12 &&
+            bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45) {
+            return "audio/wav";
+        }
+        // M4A / MP4 容器
+        if (bytes.length >= 12 &&
+            bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+            const brand = String.fromCharCode(...bytes.slice(8, 12));
+            if (brand.indexOf("M4A") === 0 || brand === "mp42" || brand === "isom") return "audio/mp4";
+        }
+
+        // 兜底：交给浏览器自行判断
+        return "";
+    }
+    /* eslint-enable no-magic-numbers, lines-around-comment, padding-line-between-statements */
 }

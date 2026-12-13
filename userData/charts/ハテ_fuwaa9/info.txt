@@ -1,0 +1,9 @@
+#
+Name: ハテ
+Charter: the end of ache.
+Composer: rN || Frums
+Illustrator: unknown
+Level: IN Lv.16
+Song: ハテ_fuwaa9.ogg
+Picture: ハテ_fuwaa9.png
+Chart: ハテ_fuwaa9.json
